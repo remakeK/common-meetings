@@ -17,6 +17,10 @@ class UserEvent(Base):
         String(20), default="UNKNOWN", nullable=False
     )
 
+    @property
+    def user_name(self) -> str:
+        return self.user.name
+
     user: Mapped["User"] = relationship(
         back_populates="event_memberships"
     )

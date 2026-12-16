@@ -2,6 +2,8 @@ import type { ReactNode } from 'react';
 import { BrowserRouter } from 'react-router-dom';
 import { CssBaseline, ThemeProvider, createTheme } from '@mui/material';
 
+import { SessionProvider } from '../entities/user/model/session';
+
 const theme = createTheme({
   palette: {
     mode: 'dark',
@@ -35,7 +37,7 @@ export function AppProviders({ children }: AppProvidersProps) {
   return (
     <ThemeProvider theme={theme}>
       <CssBaseline />
-      <BrowserRouter>{children}</BrowserRouter>
+      <BrowserRouter><SessionProvider>{children}</SessionProvider></BrowserRouter>
     </ThemeProvider>
   );
 }

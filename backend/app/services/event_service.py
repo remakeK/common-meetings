@@ -12,8 +12,8 @@ class EventService:
         self.event_repository = EventRepository(db)
         self.user_event_repository = UserEventRepository(db)
 
-    def get_all(self) -> list[Event]:
-        return self.event_repository.get_all()
+    def get_all(self, *, upcoming_only: bool = False) -> list[Event]:
+        return self.event_repository.get_all(upcoming_only=upcoming_only)
 
     def get_by_id(self, event_id: int) -> Event:
         event = self.event_repository.get_by_id(event_id)

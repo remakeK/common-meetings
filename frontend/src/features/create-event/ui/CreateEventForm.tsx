@@ -8,6 +8,8 @@ import {
   minLen,
 } from '../../../shared/lib/validation';
 
+import type { Event } from '../../../entities/event/model/types';
+
 export interface CreateEventFormValues {
   name: string;
   description: string;
@@ -17,17 +19,25 @@ export interface CreateEventFormValues {
 }
 
 interface CreateEventFormProps {
+  event?: Event;
   onSubmit: (values: CreateEventFormValues) => Promise<void> | void;
 }
 
 type Errors = Partial<Record<keyof CreateEventFormValues | 'form', string>>;
 
-export function CreateEventForm({ onSubmit }: CreateEventFormProps) {
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
-  const [date, setDate] = useState('');
-  const [location, setLocation] = useState('');
-  const [maxParticipants, setMaxParticipants] = useState('');
+function localDate(iso: string) {
+  const date = new Date(iso);
+  date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
+  return date.toISOString().slice(0, 16);
+}
+
+export function CreateEventForm({ onSubmit, event }: CreateEventFormProps) {
+  const [name, setName] = useState(event?.name ?? '');
+  const [description, setDescription] = useState(event?.description ?? '');
+  const originalDate = event ? localDate(event.date) : '';
+  const [date, setDate] = useState(originalDate);
+  const [location, setLocation] = useState(event?.location ?? '');
+  const [maxParticipants, setMaxParticipants] = useState(event ? String(event.maxParticipants) : '');
   const [errors, setErrors] = useState<Errors>({});
   const [submitting, setSubmitting] = useState(false);
 
@@ -41,12 +51,13 @@ export function CreateEventForm({ onSubmit }: CreateEventFormProps) {
     else if (!maxLen(description, 1000)) e.description = 'Максимум 1000 символов';
 
     if (!isNotEmpty(date)) e.date = 'Укажите дату';
-    else if (!isFutureDate(date)) e.date = 'Дата должна быть в будущем';
+    else if (date !== originalDate && !isFutureDate(date)) e.date = 'Дата должна быть в будущем';
 
     if (!isNotEmpty(location)) e.location = 'Укажите место';
+    else if (!maxLen(location, 255)) e.location = 'Максимум 255 символов';
 
-    if (!isPositiveInt(maxParticipants, 2)) {
-      e.maxParticipants = 'Минимум 2 участника';
+    if (!isPositiveInt(maxParticipants)) {
+      e.maxParticipants = 'Минимум 1 участник';
     } else if (Number(maxParticipants) > 1000) {
       e.maxParticipants = 'Слишком большое число';
     }
@@ -65,7 +76,7 @@ export function CreateEventForm({ onSubmit }: CreateEventFormProps) {
       await onSubmit({
         name: name.trim(),
         description: description.trim(),
-        date,
+        date: event && date === originalDate ? event.date : date,
         location: location.trim(),
         maxParticipants: Number(maxParticipants),
       });
@@ -128,7 +139,7 @@ export function CreateEventForm({ onSubmit }: CreateEventFormProps) {
         />
 
         <Button variant="contained" size="large" type="submit" disabled={submitting}>
-          {submitting ? 'Создаём…' : 'Создать событие'}
+          {submitting ? 'Сохранение…' : event ? 'Сохранить' : 'Создать событие'}
         </Button>
       </Stack>
     </form>

@@ -6,7 +6,10 @@ import {
   type LoginFormValues,
 } from '../features/auth/login-form/ui/LoginForm';
 
+import { useSession } from '../entities/user/model/session';
+
 export function LoginPage() {
+  const { login } = useSession();
   const navigate = useNavigate();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -15,8 +18,7 @@ export function LoginPage() {
     setError(null);
     setSubmitting(true);
     try {
-      await new Promise((r) => setTimeout(r, 600));
-      console.log('Вход:', { name: values.email });
+      await login(values.email, values.password);
       navigate('/');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Не удалось войти');

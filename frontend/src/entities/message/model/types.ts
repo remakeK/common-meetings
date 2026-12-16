@@ -1,7 +1,8 @@
 export interface Message {
   id: number;
-  eventId: number;
-  authorId: number;
-  text: string;
-  createdAt: string;
+  chat_id: number;
+  sender_id: number;
+  sender_name: string;
+  content: string;
+  created_at: string;
 }

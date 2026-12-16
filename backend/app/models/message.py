@@ -22,6 +22,10 @@ class Message(Base):
         nullable=False,
     )
 
+    @property
+    def sender_name(self) -> str:
+        return self.sender.name
+
     sender: Mapped["User"] = relationship(
         back_populates="messages"
     )

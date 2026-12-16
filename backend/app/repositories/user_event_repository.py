@@ -1,5 +1,5 @@
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from app.models.user_event import UserEvent
 
 class UserEventRepository:
@@ -12,7 +12,7 @@ class UserEventRepository:
     def get_by_event(self, event_id: int) -> list[UserEvent]:
         return list(
             self.db.scalars(
-                select(UserEvent).where(UserEvent.event_id == event_id)
+                select(UserEvent).options(joinedload(UserEvent.user)).where(UserEvent.event_id == event_id).order_by(UserEvent.user_id)
             ).all()
         )
 

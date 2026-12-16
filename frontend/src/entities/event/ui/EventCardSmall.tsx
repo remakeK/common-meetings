@@ -4,13 +4,13 @@ import type { Event } from '../model/types';
 import { EventCard } from './EventCard';
 import { JoinEventButton } from '../../../features/join-event/ui/JoinEventButton';
 
-export function EventCardSmall({ event }: { event: Event }) {
+export function EventCardSmall({ event, onChange }: { event: Event; onChange: () => void }) {
   return (
     <EventCard
       event={event}
       actions={
         <>
-          <JoinEventButton isJoined={false} onJoin={() => {}} onLeave={() => {}} />
+          <JoinEventButton event={event} onChange={onChange} />
           <Button
             size="small"
             variant="outlined"

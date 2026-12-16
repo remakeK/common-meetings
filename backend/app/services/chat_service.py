@@ -33,7 +33,7 @@ class ChatService:
         return chat
 
     def get_or_create(self, event_id: int, user_id: int) -> Chat:
-        event = self.event_repository.get_by_id(event_id)
+        event = self.event_repository.get_by_id(event_id, for_update=True)
         if event is None:
             raise ValueError("Мероприятие не найдено")
 
