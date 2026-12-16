@@ -16,5 +16,4 @@ class Chat(Base):
     messages: Mapped[list["Message"]] = relationship(
         back_populates="chat",
         cascade="all, delete",
-        passive_deletes=True,
     )

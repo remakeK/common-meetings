@@ -20,6 +20,10 @@ class Event(Base):
         ForeignKey("users.id"), nullable=False
     )
 
+    @property
+    def participant_ids(self) -> list[int]:
+        return [membership.user_id for membership in self.memberships]
+
     creator: Mapped["User"] = relationship(back_populates="created_events")
     memberships: Mapped[list["UserEvent"]] = relationship(
         back_populates="event",
@@ -30,5 +34,4 @@ class Event(Base):
         back_populates="event",
         uselist=False,
         cascade="all, delete",
-        passive_deletes=True,
     )

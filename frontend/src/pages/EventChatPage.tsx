@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef } from 'react';
 import { useParams } from 'react-router-dom';
 import {
   Box,
@@ -7,12 +7,11 @@ import {
   Stack,
   Typography,
   Grow,
+  Button,
 } from '@mui/material';
 
-import type { Message } from '../entities/message/model/types';
-import { fetchMessages } from '../entities/message/api/fetchMessages';
-import { usersById } from '../entities/user/api/mockUsers';
-import { CURRENT_USER_ID } from '../entities/user/model/currentUser';
+import { fetchMessages, sendMessage } from '../entities/message/api/fetchMessages';
+import { useSession } from '../entities/user/model/session';
 import { useAsync } from '../shared/lib/useAsync';
 import { ErrorState } from '../shared/ui/ErrorState';
 import { EmptyState } from '../shared/ui/EmptyState';
@@ -21,29 +20,19 @@ import { MessageInput } from '../features/send-message/ui/MessageInput';
 export function EventChatPage() {
   const { id } = useParams<{ id: string }>();
   const eventId = Number(id);
-  const { data, loading, error } = useAsync(() => fetchMessages(eventId), [eventId]);
-
-  const [messages, setMessages] = useState<Message[]>([]);
+  const { user } = useSession();
+  const { data, loading, error, reload, setData } = useAsync(() => fetchMessages(eventId), [eventId]);
+  const messages = data ?? [];
   const scrollRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (data) setMessages(data);
-  }, [data]);
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
   }, [messages.length]);
 
-  const handleSend = (text: string) => {
-    const newMessage: Message = {
-      id: Math.max(0, ...messages.map((m) => m.id)) + 1,
-      eventId,
-      authorId: CURRENT_USER_ID,
-      text,
-      createdAt: new Date().toISOString(),
-    };
-    setMessages((prev) => [...prev, newMessage]);
-  };
+  async function handleSend(text: string) {
+    const message = await sendMessage(eventId, text);
+    setData((current) => current && [...current, message]);
+  }
 
   return (
     <Container maxWidth="md" sx={{ mt: 3 }}>
@@ -54,10 +43,11 @@ export function EventChatPage() {
       {loading && (
         <Typography color="text.secondary">Загрузка сообщений…</Typography>
       )}
-      {error && <ErrorState message={`Не удалось загрузить чат: ${error}`} />}
+      {error && <ErrorState onRetry={reload} message={`Не удалось загрузить чат: ${error}`} />}
 
       {!loading && !error && (
         <Paper sx={{ p: 2 }}>
+          <Button size="small" onClick={reload}>Обновить сообщения</Button>
           <Stack
             ref={scrollRef}
             spacing={2}
@@ -70,8 +60,7 @@ export function EventChatPage() {
               />
             ) : (
               messages.map((m) => {
-                const author = usersById[m.authorId];
-                const isMine = m.authorId === CURRENT_USER_ID;
+                const isMine = m.sender_id === user?.id;
                 return (
                   <Grow in key={m.id} timeout={300}>
                     <Stack
@@ -86,9 +75,9 @@ export function EventChatPage() {
                         }}
                       >
                         <Typography variant="caption" color="text.secondary">
-                          {author?.name ?? 'Неизвестный'}
+                          {m.sender_name}
                         </Typography>
-                        <Typography>{m.text}</Typography>
+                        <Typography>{m.content}</Typography>
                       </Paper>
                     </Stack>
                   </Grow>

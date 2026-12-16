@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -10,8 +10,8 @@ from app.models.user import User
 router = APIRouter(prefix="/api/events", tags=["Events"])
 
 @router.get("/", response_model=list[EventResponse])
-def get_events(db: Session = Depends(get_db)):
-    return EventService(db).get_all()
+def get_events(upcoming_only: bool = False, db: Session = Depends(get_db)):
+    return EventService(db).get_all(upcoming_only=upcoming_only)
 
 @router.get("/creator/{creator_id}", response_model=list[EventResponse])
 def get_events_by_creator(creator_id: int, db: Session = Depends(get_db),):

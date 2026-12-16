@@ -1,10 +1,27 @@
-import { AppBar, Toolbar, Typography, Box, Button } from '@mui/material';
+import { useState } from 'react';
+import { useSession } from '../../entities/user/model/session';
+import { Alert, AppBar, Toolbar, Typography, Box, Button } from '@mui/material';
 import { Link as RouterLink } from 'react-router-dom';
 
 export function Header() {
+  const { user, loading, logout } = useSession();
+  const [logoutError, setLogoutError] = useState('');
+  const [pending, setPending] = useState(false);
+
+  async function handleLogout() {
+    setPending(true);
+    setLogoutError('');
+    try {
+      await logout();
+    } catch (error) {
+      setLogoutError(error instanceof Error ? error.message : 'Не удалось выйти');
+    } finally {
+      setPending(false);
+    }
+  }
   return (
     <AppBar position="static" sx={{ backgroundColor: '#1E293B' }}>
-      <Toolbar>
+      <Toolbar sx={{ flexWrap: "wrap" }}>
         <Typography
           variant="h6"
           component={RouterLink}
@@ -19,7 +36,7 @@ export function Header() {
           Поход на события вместе
         </Typography>
 
-        <Box sx={{ display: 'flex', gap: 1 }}>
+        <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 1 }}>
           <Button
             component={RouterLink}
             to="/events"
@@ -28,6 +45,7 @@ export function Header() {
             Все события
           </Button>
 
+          {user && <>
           <Button
             component={RouterLink}
             to="/events/joined"
@@ -50,8 +68,12 @@ export function Header() {
           >
             + Создать событие
           </Button>
+          <Button color="inherit" disabled={pending} onClick={handleLogout}>Выйти</Button>
+          </>}
+          {!loading && !user && <Button component={RouterLink} to="/login">Войти</Button>}
         </Box>
       </Toolbar>
+      {logoutError && <Alert severity="error" onClose={() => setLogoutError("")}>{logoutError}</Alert>}
     </AppBar>
   );
 }

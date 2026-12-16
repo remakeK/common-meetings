@@ -73,7 +73,8 @@ class UserService:
         if stored is None or stored.revoked:
             raise ValueError("Refresh token отозван или не существует")
 
-        if stored.expires_at <= datetime.now(timezone.utc):
+        expires_at = stored.expires_at.replace(tzinfo=stored.expires_at.tzinfo or timezone.utc)
+        if expires_at <= datetime.now(timezone.utc):
             raise ValueError("Refresh token истёк")
 
         user = self.user_repository.get_by_id(int(payload["sub"]))

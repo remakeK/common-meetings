@@ -14,6 +14,7 @@ export function MessageInput({ onSend }: MessageInputProps) {
   const tooLong = trimmed.length > 1000;
 
   const handleSend = async () => {
+    if (submitting) return;
     if (trimmed.length === 0) {
       setError('Введите сообщение');
       return;
@@ -27,6 +28,8 @@ export function MessageInput({ onSend }: MessageInputProps) {
     try {
       await onSend(trimmed);
       setText('');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Не удалось отправить сообщение');
     } finally {
       setSubmitting(false);
     }
@@ -37,6 +40,7 @@ export function MessageInput({ onSend }: MessageInputProps) {
       <TextField
         label="Сообщение"
         value={text}
+        disabled={submitting}
         onChange={(e) => {
           setText(e.target.value);
           if (error) setError(null);

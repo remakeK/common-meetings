@@ -6,6 +6,8 @@ import {
   type RegisterFormValues,
 } from '../features/auth/register-form/ui/RegisterForm';
 
+import { api } from '../shared/api/client';
+
 export function RegistrationPage() {
   const navigate = useNavigate();
   const [submitting, setSubmitting] = useState(false);
@@ -15,8 +17,7 @@ export function RegistrationPage() {
     setError(null);
     setSubmitting(true);
     try {
-      await new Promise((r) => setTimeout(r, 600));
-      console.log('Зарегистрирован:', { name: values.email });
+      await api('/users/register', { method: 'POST', body: JSON.stringify(values) });
       navigate('/login');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Не удалось зарегистрироваться');

@@ -1,0 +1,2030 @@
+backend/.dockerignore
+.env
+.env.*
+.venv
+.idea
+**/__pycache__
+
+backend/Dockerfile
+FROM python:3.12-slim
+
+WORKDIR /app
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+COPY app ./app
+COPY main.py create_tables.py ./
+
+EXPOSE 8000
+CMD ["sh", "-c", "python create_tables.py && exec uvicorn main:app --host 0.0.0.0 --port 8000"]
+
+backend/app/models/chat.py
+from sqlalchemy import ForeignKey
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.database import Base
+
+
+class Chat(Base):
+    __tablename__ = "chats"
+
+    event_id: Mapped[int] = mapped_column(
+        ForeignKey("events.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+
+    event: Mapped["Event"] = relationship(back_populates="chat")
+    messages: Mapped[list["Message"]] = relationship(
+        back_populates="chat",
+        cascade="all, delete",
+    )
+
+backend/app/models/event.py
+from datetime import datetime
+
+from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.database import Base
+
+
+class Event(Base):
+    __tablename__ = "events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False)
+    location: Mapped[str] = mapped_column(String(255), nullable=False)
+    date: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    max_participants: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    creator_id: Mapped[int] = mapped_column(               # <-- ВЕРНУТЬ
+        ForeignKey("users.id"), nullable=False
+    )
+
+    @property
+    def participant_ids(self) -> list[int]:
+        return [membership.user_id for membership in self.memberships]
+
+    creator: Mapped["User"] = relationship(back_populates="created_events")
+    memberships: Mapped[list["UserEvent"]] = relationship(
+        back_populates="event",
+        cascade="all, delete",
+        passive_deletes=True,
+    )
+    chat: Mapped["Chat | None"] = relationship(
+        back_populates="event",
+        uselist=False,
+        cascade="all, delete",
+    )
+
+backend/app/models/message.py
+from datetime import datetime
+
+from sqlalchemy import DateTime, ForeignKey, Text, func
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.database import Base
+
+
+class Message(Base):
+    __tablename__ = "messages"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    sender_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id"), nullable=False)
+    chat_id: Mapped[int] = mapped_column(
+        ForeignKey("chats.event_id"), nullable=False
+    )
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    @property
+    def sender_name(self) -> str:
+        return self.sender.name
+
+    sender: Mapped["User"] = relationship(
+        back_populates="messages"
+    )
+    chat: Mapped["Chat"] = relationship(
+        back_populates="messages"
+    )
+
+backend/app/models/user_event.py
+from sqlalchemy import ForeignKey, String
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.database import Base
+
+
+class UserEvent(Base):
+    __tablename__ = "user_events"
+
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id"), primary_key=True
+    )
+    event_id: Mapped[int] = mapped_column(
+        ForeignKey("events.id", ondelete="CASCADE"), nullable = False, primary_key=True
+    )
+    attendance_status: Mapped[str] = mapped_column(
+        String(20), default="UNKNOWN", nullable=False
+    )
+
+    @property
+    def user_name(self) -> str:
+        return self.user.name
+
+    user: Mapped["User"] = relationship(
+        back_populates="event_memberships"
+    )
+    event: Mapped["Event"] = relationship(
+        back_populates="memberships"
+    )
+
+backend/app/repositories/event_repository.py
+from sqlalchemy import select
+from sqlalchemy.orm import Session, selectinload
+from app.models.event import Event
+
+class EventRepository:
+    def __init__(self, db: Session):
+        self.db = db
+
+    def get_by_id(self, event_id: int, *, for_update: bool = False) -> Event | None:
+        statement = select(Event).where(Event.id == event_id)
+        if for_update:
+            statement = statement.with_for_update()
+        return self.db.scalar(statement)
+
+    def get_all(self) -> list[Event]:
+        return list(self.db.scalars(select(Event).options(selectinload(Event.memberships))).all())
+
+    def get_by_creator(self, creator_id: int) -> list[Event]:
+        return list(
+            self.db.scalars(
+                select(Event).options(selectinload(Event.memberships)).where(Event.creator_id == creator_id)
+            ).all()
+        )
+
+    def create(self, event: Event) -> Event:
+        self.db.add(event)
+        self.db.flush()
+        return event
+
+    def delete(self, event: Event) -> None:
+        self.db.delete(event)
+
+backend/app/repositories/message_repository.py
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload
+from app.models.message import Message
+
+class MessageRepository:
+    def __init__(self, db: Session):
+        self.db = db
+
+    def get_by_id(self, message_id: int) -> Message | None:
+        return self.db.get(Message, message_id)
+
+    def get_by_chat(self, chat_id: int) -> list[Message]:
+        return list(
+            self.db.scalars(
+                select(Message)
+                .options(joinedload(Message.sender))
+                .where(Message.chat_id == chat_id)
+                .order_by(Message.created_at, Message.id)
+            ).all()
+        )
+
+    def create(self, message: Message) -> Message:
+        self.db.add(message)
+        self.db.flush()
+        return message
+
+    def delete(self, message: Message) -> None:
+        self.db.delete(message)
+
+backend/app/repositories/user_event_repository.py
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, joinedload
+from app.models.user_event import UserEvent
+
+class UserEventRepository:
+    def __init__(self, db: Session):
+        self.db = db
+
+    def get_membership(self,user_id: int,event_id: int) -> UserEvent | None:
+        return self.db.get(UserEvent, (user_id, event_id))
+
+    def get_by_event(self, event_id: int) -> list[UserEvent]:
+        return list(
+            self.db.scalars(
+                select(UserEvent).options(joinedload(UserEvent.user)).where(UserEvent.event_id == event_id).order_by(UserEvent.user_id)
+            ).all()
+        )
+
+    def count_by_event(self, event_id: int) -> int:
+        return self.db.scalar(
+            select(func.count())
+            .select_from(UserEvent)
+            .where(UserEvent.event_id == event_id)
+        ) or 0
+
+    def create(self, membership: UserEvent) -> UserEvent:
+        self.db.add(membership)
+        self.db.flush()
+        return membership
+
+    def delete(self, membership: UserEvent) -> None:
+        self.db.delete(membership)
+
+backend/app/schemas/event.py
+from datetime import datetime
+from typing import Literal
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class EventCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=200)
+    description: str
+    location: str = Field(min_length=1, max_length=255)
+    date: datetime
+    max_participants: int = Field(gt=0)
+
+class EventUpdate(EventCreate):
+    pass
+
+class EventResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    name: str
+    description: str
+    location: str
+    date: datetime
+    max_participants: int
+    creator_id: int
+    participant_ids: list[int]
+
+
+class ParticipantResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    user_id: int
+    event_id: int
+    attendance_status: str
+    user_name: str
+
+
+class AttendanceUpdate(BaseModel):
+    status: Literal["PRESENT", "ABSENT"]
+
+backend/app/schemas/message.py
+from datetime import datetime
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class MessageCreate(BaseModel):
+    content: str = Field(min_length=1, max_length=4096)
+
+
+class MessageResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    sender_id: int
+    sender_name: str
+    chat_id: int
+    content: str
+    created_at: datetime
+
+backend/app/services/chat_service.py
+from sqlalchemy.orm import Session
+
+from app.models.chat import Chat
+from app.repositories.chat_repository import ChatRepository
+from app.repositories.event_repository import EventRepository
+from app.repositories.user_event_repository import UserEventRepository
+
+
+class ChatService:
+    def __init__(self, db: Session):
+        self.db = db
+        self.chat_repository = ChatRepository(db)
+        self.event_repository = EventRepository(db)
+        self.user_event_repository = UserEventRepository(db)
+
+    def _ensure_member(self, event, user_id: int) -> None:
+        if event.creator_id == user_id:
+            return
+        if self.user_event_repository.get_membership(user_id, event.id) is not None:
+            return
+        raise PermissionError("Чат доступен только участникам мероприятия")
+
+    def get_by_event(self, event_id: int, user_id: int) -> Chat:
+        event = self.event_repository.get_by_id(event_id)
+        if event is None:
+            raise ValueError("Мероприятие не найдено")
+
+        self._ensure_member(event, user_id)
+
+        chat = self.chat_repository.get_by_event(event_id)
+        if chat is None:
+            raise ValueError("Чат мероприятия не найден")
+        return chat
+
+    def get_or_create(self, event_id: int, user_id: int) -> Chat:
+        event = self.event_repository.get_by_id(event_id, for_update=True)
+        if event is None:
+            raise ValueError("Мероприятие не найдено")
+
+        self._ensure_member(event, user_id)
+
+        chat = self.chat_repository.get_by_event(event_id)
+        if chat is not None:
+            return chat
+
+        chat = Chat(event_id=event_id)
+        try:
+            self.chat_repository.create(chat)
+            self.db.commit()
+            self.db.refresh(chat)
+            return chat
+        except Exception:
+            self.db.rollback()
+            raise
+
+backend/app/services/user_event_service.py
+from datetime import datetime, timezone
+
+from sqlalchemy.orm import Session
+
+from app.models.user_event import UserEvent
+from app.repositories.event_repository import EventRepository
+from app.repositories.user_event_repository import UserEventRepository
+from app.repositories.user_repository import UserRepository
+
+class UserEventService:
+    def __init__(self, db: Session):
+        self.db = db
+        self.event_repository = EventRepository(db)
+        self.user_repository = UserRepository(db)
+        self.user_event_repository = UserEventRepository(db)
+
+    @staticmethod
+    def event_has_started(event) -> bool:
+        date = event.date.replace(tzinfo=event.date.tzinfo or timezone.utc)
+        return date <= datetime.now(timezone.utc)
+
+    def get_participants(self, event_id: int) -> list[UserEvent]:
+        event = self.event_repository.get_by_id(event_id)
+        if event is None:
+            raise ValueError("Мероприятие не найдено")
+        return self.user_event_repository.get_by_event(event_id)
+
+    def join(self, user_id: int, event_id: int) -> UserEvent:
+        user = self.user_repository.get_by_id(user_id)
+        event = self.event_repository.get_by_id(event_id, for_update=True)
+        if user is None:
+            raise ValueError("Пользователь не найден")
+        if event is None:
+            raise ValueError("Мероприятие не найдено")
+
+        if self.event_has_started(event):
+            raise ValueError("Запись на прошедшее событие закрыта")
+
+        existing = self.user_event_repository.get_membership(user_id, event_id)
+        if existing is not None:
+            raise ValueError("Пользователь уже записан на мероприятие")
+
+        participant_count = self.user_event_repository.count_by_event(event_id)
+        if participant_count >= event.max_participants:
+            raise ValueError("На мероприятии больше нет свободных мест")
+
+        membership = UserEvent(
+            user_id=user_id,
+            event_id=event_id,
+            attendance_status="UNKNOWN",
+        )
+        try:
+            self.user_event_repository.create(membership)
+            self.db.commit()
+            return membership
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def leave(self, user_id: int, event_id: int) -> None:
+        membership = self.user_event_repository.get_membership(user_id, event_id)
+        if membership is None:
+            raise ValueError("Пользователь не записан на мероприятие")
+
+        event = self.event_repository.get_by_id(event_id)
+        if event is not None and event.creator_id == user_id:
+            raise ValueError("Создатель не может выйти из своего мероприятия")
+
+        try:
+            self.user_event_repository.delete(membership)
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def mark_attendance(
+        self,
+        user_id: int,
+        event_id: int,
+        status: str,
+        current_user_id: int,
+    ) -> UserEvent:
+        event = self.event_repository.get_by_id(event_id)
+        if event is None:
+            raise ValueError("Мероприятие не найдено")
+
+        if current_user_id not in (event.creator_id, user_id):
+            raise PermissionError("Можно отметить себя или участников своего события")
+
+        if not self.event_has_started(event):
+            raise ValueError("Посещение можно отметить после даты события")
+
+        if status not in ("PRESENT", "ABSENT"):
+            raise ValueError("Статус должен быть PRESENT или ABSENT")
+
+
+        membership = self.user_event_repository.get_membership(user_id, event_id)
+        if membership is None:
+            raise ValueError("Участник не записан на мероприятие")
+
+        try:
+            membership.attendance_status = status
+            self.db.commit()
+            self.db.refresh(membership)
+            return membership
+        except Exception:
+            self.db.rollback()
+            raise
+
+backend/app/services/user_service.py
+from pydantic import EmailStr
+from sqlalchemy.orm import Session
+from pwdlib import PasswordHash
+
+from app.models.user import User
+from app.repositories.user_repository import UserRepository
+from datetime import datetime, timedelta, timezone
+from jose import JWTError
+from app.core.security import create_access_token, create_refresh_token, decode_token
+from app.models.refresh_token import RefreshToken
+from app.repositories.refresh_token_repository import RefreshTokenRepository
+
+
+class UserService:
+    def __init__(self, db: Session):
+        self.db = db
+        self.user_repository = UserRepository(db)
+        self.refresh_repo = RefreshTokenRepository(db)
+        self.password_hash = PasswordHash.recommended()
+
+    def register(self,name: str,email: EmailStr,password: str) -> User:
+        if self.user_repository.get_by_email(email) is not None:
+            raise ValueError("Пользователь с таким email уже существует")
+
+        user = User(name=name,email=email,password_hash=self.password_hash.hash(password))
+
+        try:
+            self.user_repository.create(user)
+            self.db.commit()
+            self.db.refresh(user)
+            return user
+        except Exception:
+            self.db.rollback()
+            raise
+
+    def get_by_id(self, user_id: int) -> User | None:
+        return self.user_repository.get_by_id(user_id)
+
+    def authenticate(self, email: EmailStr, password: str) -> User | None:
+        user = self.user_repository.get_by_email(email)
+        if user is None:
+            return None
+
+        if not self.password_hash.verify(password, user.password_hash):
+            return None
+
+        return user
+
+    def issue_tokens(self, user: User) -> tuple[str, str]:
+        access = create_access_token(str(user.id))
+        refresh = create_refresh_token(str(user.id))
+
+        payload = decode_token(refresh)
+        self.refresh_repo.create(RefreshToken(
+            jti=payload["jti"],
+            user_id=user.id,
+            expires_at=datetime.fromtimestamp(payload["exp"], tz=timezone.utc),
+        ))
+
+        self.db.commit()
+        return access, refresh
+
+    def refresh_tokens(self, refresh_token: str) -> tuple[str, str]:
+        try:
+            payload = decode_token(refresh_token)
+        except JWTError as e:
+            raise ValueError("Невалидный refresh token") from e
+
+        if payload.get("type") != "refresh":
+            raise ValueError("Неверный тип токена")
+
+        stored = self.refresh_repo.get_by_jti(payload["jti"])
+        if stored is None or stored.revoked:
+            raise ValueError("Refresh token отозван или не существует")
+
+        expires_at = stored.expires_at.replace(tzinfo=stored.expires_at.tzinfo or timezone.utc)
+        if expires_at <= datetime.now(timezone.utc):
+            raise ValueError("Refresh token истёк")
+
+        user = self.user_repository.get_by_id(int(payload["sub"]))
+        if user is None:
+            raise ValueError("Пользователь не найден")
+
+        self.refresh_repo.revoke(stored)
+        return self.issue_tokens(user)
+
+    def logout(self, refresh_token: str) -> None:
+        try:
+            payload = decode_token(refresh_token)
+        except JWTError:
+            return
+        stored = self.refresh_repo.get_by_jti(payload.get("jti", ""))
+        if stored and not stored.revoked:
+            self.refresh_repo.revoke(stored)
+            self.db.commit()
+
+backend/create_tables.py
+from app.database import Base, engine
+import app.models
+
+if __name__ == "__main__":
+    Base.metadata.create_all(bind=engine)
+    print("Database tables are ready")
+
+docker-compose.yml
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: common-meetings
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres", "-d", "common-meetings"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  backend:
+    build: ./backend
+    environment:
+      DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD:-postgres}@db:5432/common-meetings
+      SECRET_KEY: ${SECRET_KEY:-common-meetings-local-development-only}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/', timeout=2).close()"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:80"
+
+volumes:
+  postgres_data:
+
+frontend/.dockerignore
+node_modules
+dist
+docs
+.env
+.env.*
+*.lnk
+
+frontend/Dockerfile
+FROM node:24-alpine AS build
+
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
+FROM nginx:alpine
+COPY nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=build /app/dist /usr/share/nginx/html
+EXPOSE 80
+
+frontend/nginx.conf
+server {
+    listen 80;
+    server_name localhost;
+    root /usr/share/nginx/html;
+
+    location /api/ {
+        proxy_pass http://backend:8000;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
+
+frontend/src/app/providers.tsx
+import type { ReactNode } from 'react';
+import { BrowserRouter } from 'react-router-dom';
+import { CssBaseline, ThemeProvider, createTheme } from '@mui/material';
+
+import { SessionProvider } from '../entities/user/model/session';
+
+const theme = createTheme({
+  palette: {
+    mode: 'dark',
+  background: {
+    default: '#0F172A',
+    paper: '#2A3A52',
+  },
+    text: {
+      primary: '#E2E8F0',
+      secondary: '#94A3B8',
+    },
+    primary: {
+      main: '#3B82F6',
+    },
+    divider: 'rgba(148, 163, 184, 0.2)',
+  },
+  components: {
+    MuiPaper: {
+      styleOverrides: {
+        root: { backgroundImage: 'none' },
+      },
+    },
+  },
+});
+
+interface AppProvidersProps {
+  children: ReactNode;
+}
+
+export function AppProviders({ children }: AppProvidersProps) {
+  return (
+    <ThemeProvider theme={theme}>
+      <CssBaseline />
+      <BrowserRouter><SessionProvider>{children}</SessionProvider></BrowserRouter>
+    </ThemeProvider>
+  );
+}
+
+frontend/src/app/router.tsx
+import { Navigate, Route, Routes } from 'react-router-dom';
+
+import { EventsPage } from '../pages/EventsPage';
+import {LoginPage} from "../pages/LoginPage";
+import {RegistrationPage} from "../pages/RegistrationPage"
+import { HomePage } from '../pages/HomePage';
+import { CreateEventPage, EditEventPage } from '../pages/CreateEventPage';
+import {EventPage} from '../pages/EventPage';
+import {EventChatPage} from '../pages/EventChatPage';
+import {MyEventsPage} from '../pages/MyEventsPage';
+
+import type { ReactNode } from 'react';
+import { useSession } from '../entities/user/model/session';
+
+function RequireAuth({ children }: { children: ReactNode }) {
+  const { user, loading } = useSession();
+  if (loading) return <p>Проверка сессии…</p>;
+  return user ? children : <Navigate to="/login" replace />;
+}
+
+export function AppRouter() {
+  return (
+    <Routes>
+      <Route path="/" element={<HomePage />} />
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/registration" element={<RegistrationPage />} />
+      <Route path="/events" element={<EventsPage />} />
+      <Route path="/events/create" element={<RequireAuth><CreateEventPage /></RequireAuth>} />
+      <Route path="/events/:id" element={<EventPage />} />
+      <Route path="/events/:id/edit" element={<RequireAuth><EditEventPage /></RequireAuth>} />
+      <Route path="/events/:id/chat" element={<RequireAuth><EventChatPage /></RequireAuth>} />
+      <Route path="/events/joined" element={<RequireAuth><MyEventsPage /></RequireAuth>} />
+    </Routes>
+  );
+}
+
+frontend/src/entities/event/api/fetchEvents.ts
+import { api } from '../../../shared/api/client';
+import type { AttendanceStatus, Event, Participant } from '../model/types';
+
+interface EventResponse {
+  id: number;
+  creator_id: number;
+  name: string;
+  description: string;
+  date: string;
+  location: string;
+  max_participants: number;
+  participant_ids: number[];
+}
+
+function toEvent(data: EventResponse): Event {
+  const { creator_id, max_participants, participant_ids, ...event } = data;
+  return { ...event, creatorId: creator_id, maxParticipants: max_participants, participantIds: participant_ids };
+}
+
+export async function fetchEvents() {
+  return (await api<EventResponse[]>('/events/')).map(toEvent);
+}
+
+export async function fetchEventById(id: number) {
+  return toEvent(await api<EventResponse>(`/events/${id}`));
+}
+
+type EventValues = Pick<Event, 'name' | 'description' | 'date' | 'location' | 'maxParticipants'>;
+
+export async function saveEvent({ maxParticipants, date, ...values }: EventValues, id?: number) {
+  const result = await api<EventResponse>(id === undefined ? '/events/' : `/events/${id}`, {
+    method: id === undefined ? 'POST' : 'PUT',
+    body: JSON.stringify({ ...values, date: new Date(date).toISOString(), max_participants: maxParticipants }),
+  }, true);
+  return toEvent(result);
+}
+
+export function deleteEvent(id: number) {
+  return api<void>(`/events/${id}`, { method: 'DELETE' }, true);
+}
+
+export function fetchParticipants(id: number) {
+  return api<Participant[]>(`/events/${id}/participants`);
+}
+
+export function changeParticipation(id: number, joined: boolean) {
+  return api(`/events/${id}/${joined ? 'leave' : 'join'}`, {
+    method: joined ? 'DELETE' : 'POST',
+  }, true);
+}
+
+export function markAttendance(id: number, userId: number, status: Exclude<AttendanceStatus, 'UNKNOWN'>) {
+  return api<Participant>(`/events/${id}/participants/${userId}/attendance`, {
+    method: 'PATCH', body: JSON.stringify({ status }),
+  }, true);
+}
+
+frontend/src/entities/event/model/types.ts
+export type AttendanceStatus = 'UNKNOWN' | 'PRESENT' | 'ABSENT';
+
+export interface Participant {
+  user_id: number;
+  user_name: string;
+  attendance_status: AttendanceStatus;
+}
+
+export interface Event {
+  id: number;
+  creatorId: number;
+  name: string;
+  description: string;
+  date: string;
+  location: string;
+  maxParticipants: number;
+  participantIds: number[];
+}
+
+frontend/src/entities/event/ui/EventCardJoined.tsx
+import { Button } from '@mui/material';
+import { Link as RouterLink } from 'react-router-dom';
+import type { Event } from '../model/types';
+import { EventCard } from './EventCard';
+import { JoinEventButton } from '../../../features/join-event/ui/JoinEventButton';
+import { OpenChatButton } from '../../../features/open-event-chat/ui/OpenChatButton';
+
+export function EventCardJoined({ event, onChange }: { event: Event; onChange: () => void }) {
+  return (
+    <EventCard
+      event={event}
+      actions={
+        <>
+          <JoinEventButton event={event} onChange={onChange} />
+          <OpenChatButton eventId={event.id} />
+          <Button
+            size="small"
+            variant="outlined"
+            component={RouterLink}
+            to={`/events/${event.id}`}
+            sx={{ color: '#ffffffd7', borderColor: '#ffffff9c', borderRadius: 2 }}
+          >
+            Подробнее
+          </Button>
+        </>
+      }
+    />
+  );
+}
+
+frontend/src/entities/event/ui/EventCardSmall.tsx
+import { Button } from '@mui/material';
+import { Link as RouterLink } from 'react-router-dom';
+import type { Event } from '../model/types';
+import { EventCard } from './EventCard';
+import { JoinEventButton } from '../../../features/join-event/ui/JoinEventButton';
+
+export function EventCardSmall({ event, onChange }: { event: Event; onChange: () => void }) {
+  return (
+    <EventCard
+      event={event}
+      actions={
+        <>
+          <JoinEventButton event={event} onChange={onChange} />
+          <Button
+            size="small"
+            variant="outlined"
+            component={RouterLink}
+            to={`/events/${event.id}`}
+            sx={{ color: '#ffffffd7', borderColor: '#ffffff9c', borderRadius: 2 }}
+          >
+            Подробнее
+          </Button>
+        </>
+      }
+    />
+  );
+}
+
+frontend/src/entities/message/api/fetchMessages.ts
+import { api } from '../../../shared/api/client';
+import type { Message } from '../model/types';
+
+export async function fetchMessages(eventId: number) {
+  await api(`/chats/${eventId}`, { method: 'POST' }, true);
+  return api<Message[]>(`/chats/${eventId}/messages`, {}, true);
+}
+
+export function sendMessage(eventId: number, content: string) {
+  return api<Message>(`/chats/${eventId}/messages`, {
+    method: 'POST', body: JSON.stringify({ content }),
+  }, true);
+}
+
+frontend/src/entities/message/model/types.ts
+export interface Message {
+  id: number;
+  chat_id: number;
+  sender_id: number;
+  sender_name: string;
+  content: string;
+  created_at: string;
+}
+
+frontend/src/entities/user/model/session.tsx
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
+import { api, getTokens, logoutSession, setTokens, type TokenPair } from '../../../shared/api/client';
+import type { User } from './types';
+
+interface Session {
+  user: User | null;
+  loading: boolean;
+  login: (email: string, password: string) => Promise<void>;
+  logout: () => Promise<void>;
+}
+
+const SessionContext = createContext<Session | null>(null);
+
+export function SessionProvider({ children }: { children: ReactNode }) {
+  const [user, setUser] = useState<User | null>(null);
+  const [loading, setLoading] = useState(Boolean(getTokens()));
+
+  useEffect(() => {
+    let active = true;
+    const clearUser = () => { if (!getTokens()) setUser(null); };
+    window.addEventListener('sessionchange', clearUser);
+    if (getTokens()) {
+      api<User>('/users/me', {}, true)
+        .then((current) => { if (active && getTokens()) setUser(current); })
+        .catch(() => { if (active) setUser(null); })
+        .finally(() => { if (active) setLoading(false); });
+    }
+    return () => {
+      active = false;
+      window.removeEventListener('sessionchange', clearUser);
+    };
+  }, []);
+
+  async function login(email: string, password: string) {
+    setTokens(await api<TokenPair>('/auth/login', {
+      method: 'POST', body: JSON.stringify({ email, password }),
+    }));
+    try {
+      setUser(await api<User>('/users/me', {}, true));
+    } catch (error) {
+      setTokens(null);
+      throw error;
+    }
+  }
+
+  return <SessionContext.Provider value={{ user, loading, login, logout: logoutSession }}>{children}</SessionContext.Provider>;
+}
+
+export function useSession() {
+  const session = useContext(SessionContext);
+  if (!session) throw new Error('SessionProvider is missing');
+  return session;
+}
+
+frontend/src/features/create-event/ui/CreateEventForm.tsx
+import { useState } from 'react';
+import { Button, Stack, TextField } from '@mui/material';
+import {
+  isFutureDate,
+  isNotEmpty,
+  isPositiveInt,
+  maxLen,
+  minLen,
+} from '../../../shared/lib/validation';
+
+import type { Event } from '../../../entities/event/model/types';
+
+export interface CreateEventFormValues {
+  name: string;
+  description: string;
+  date: string;
+  location: string;
+  maxParticipants: number;
+}
+
+interface CreateEventFormProps {
+  event?: Event;
+  onSubmit: (values: CreateEventFormValues) => Promise<void> | void;
+}
+
+type Errors = Partial<Record<keyof CreateEventFormValues | 'form', string>>;
+
+function localDate(iso: string) {
+  const date = new Date(iso);
+  date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
+  return date.toISOString().slice(0, 16);
+}
+
+export function CreateEventForm({ onSubmit, event }: CreateEventFormProps) {
+  const [name, setName] = useState(event?.name ?? '');
+  const [description, setDescription] = useState(event?.description ?? '');
+  const originalDate = event ? localDate(event.date) : '';
+  const [date, setDate] = useState(originalDate);
+  const [location, setLocation] = useState(event?.location ?? '');
+  const [maxParticipants, setMaxParticipants] = useState(event ? String(event.maxParticipants) : '');
+  const [errors, setErrors] = useState<Errors>({});
+  const [submitting, setSubmitting] = useState(false);
+
+  const validate = (): Errors => {
+    const e: Errors = {};
+    if (!isNotEmpty(name)) e.name = 'Укажите название';
+    else if (!minLen(name, 3)) e.name = 'Минимум 3 символа';
+    else if (!maxLen(name, 100)) e.name = 'Максимум 100 символов';
+
+    if (!isNotEmpty(description)) e.description = 'Добавьте описание';
+    else if (!maxLen(description, 1000)) e.description = 'Максимум 1000 символов';
+
+    if (!isNotEmpty(date)) e.date = 'Укажите дату';
+    else if (date !== originalDate && !isFutureDate(date)) e.date = 'Дата должна быть в будущем';
+
+    if (!isNotEmpty(location)) e.location = 'Укажите место';
+    else if (!maxLen(location, 255)) e.location = 'Максимум 255 символов';
+
+    if (!isPositiveInt(maxParticipants)) {
+      e.maxParticipants = 'Минимум 1 участник';
+    } else if (Number(maxParticipants) > 1000) {
+      e.maxParticipants = 'Слишком большое число';
+    }
+
+    return e;
+  };
+
+  const handleSubmit = async (ev: React.FormEvent) => {
+    ev.preventDefault();
+    const e = validate();
+    setErrors(e);
+    if (Object.keys(e).length > 0) return;
+
+    setSubmitting(true);
+    try {
+      await onSubmit({
+        name: name.trim(),
+        description: description.trim(),
+        date: event && date === originalDate ? event.date : date,
+        location: location.trim(),
+        maxParticipants: Number(maxParticipants),
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <form onSubmit={handleSubmit} noValidate>
+      <Stack spacing={2}>
+        <TextField
+          label="Название события"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          fullWidth
+          error={Boolean(errors.name)}
+          helperText={errors.name}
+        />
+
+        <TextField
+          label="Описание"
+          value={description}
+          onChange={(e) => setDescription(e.target.value)}
+          multiline
+          rows={3}
+          fullWidth
+          error={Boolean(errors.description)}
+          helperText={errors.description}
+        />
+
+        <TextField
+          label="Дата и время"
+          value={date}
+          onChange={(e) => setDate(e.target.value)}
+          type="datetime-local"
+          slotProps={{ inputLabel: { shrink: true } }}
+          fullWidth
+          error={Boolean(errors.date)}
+          helperText={errors.date}
+        />
+
+        <TextField
+          label="Место проведения"
+          value={location}
+          onChange={(e) => setLocation(e.target.value)}
+          fullWidth
+          error={Boolean(errors.location)}
+          helperText={errors.location}
+        />
+
+        <TextField
+          label="Максимальное количество участников"
+          value={maxParticipants}
+          onChange={(e) => setMaxParticipants(e.target.value)}
+          type="number"
+          fullWidth
+          error={Boolean(errors.maxParticipants)}
+          helperText={errors.maxParticipants}
+        />
+
+        <Button variant="contained" size="large" type="submit" disabled={submitting}>
+          {submitting ? 'Сохранение…' : event ? 'Сохранить' : 'Создать событие'}
+        </Button>
+      </Stack>
+    </form>
+  );
+}
+
+frontend/src/features/join-event/ui/JoinEventButton.tsx
+import { useState } from 'react';
+import { Alert, Button, Stack } from '@mui/material';
+import { Link } from 'react-router-dom';
+import { useSession } from '../../../entities/user/model/session';
+import { changeParticipation } from '../../../entities/event/api/fetchEvents';
+import type { Event } from '../../../entities/event/model/types';
+import { isEventPast } from '../../../shared/lib/dateUtils';
+
+export function JoinEventButton({ event, onChange }: { event: Event; onChange: () => void }) {
+  const { user, loading } = useSession();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  const joined = user ? event.participantIds.includes(user.id) : false;
+
+  if (loading || user?.id === event.creatorId || isEventPast(event.date)) return null;
+  if (!joined && event.participantIds.length >= event.maxParticipants) {
+    return <Button disabled>Мест нет</Button>;
+  }
+  if (!user) return <Button component={Link} to="/login">Войти для записи</Button>;
+
+  async function handleClick() {
+    setPending(true);
+    setError('');
+    try {
+      await changeParticipation(event.id, joined);
+      onChange();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Не удалось изменить участие');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Stack spacing={1} sx={{ alignItems: 'flex-start' }}>
+      <Button
+        size="small"
+        variant={joined ? 'outlined' : 'contained'}
+        color={joined ? 'error' : 'primary'}
+        onClick={handleClick}
+        disabled={pending}
+      >
+        {joined ? 'Выйти из события' : 'Я пойду'}
+      </Button>
+      {error && <Alert severity="error">{error}</Alert>}
+    </Stack>
+  );
+}
+
+frontend/src/features/send-message/ui/MessageInput.tsx
+import { useState } from 'react';
+import { Button, Stack, TextField } from '@mui/material';
+
+interface MessageInputProps {
+  onSend: (text: string) => Promise<void> | void;
+}
+
+export function MessageInput({ onSend }: MessageInputProps) {
+  const [text, setText] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const trimmed = text.trim();
+  const tooLong = trimmed.length > 1000;
+
+  const handleSend = async () => {
+    if (submitting) return;
+    if (trimmed.length === 0) {
+      setError('Введите сообщение');
+      return;
+    }
+    if (tooLong) {
+      setError('Максимум 1000 символов');
+      return;
+    }
+    setError(null);
+    setSubmitting(true);
+    try {
+      await onSend(trimmed);
+      setText('');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Не удалось отправить сообщение');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Stack direction="row" spacing={2} sx={{ width: '100%' }}>
+      <TextField
+        label="Сообщение"
+        value={text}
+        disabled={submitting}
+        onChange={(e) => {
+          setText(e.target.value);
+          if (error) setError(null);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault();
+            void handleSend();
+          }
+        }}
+        fullWidth
+        multiline
+        maxRows={4}
+        error={Boolean(error)}
+        helperText={error}
+      />
+      <Button
+        variant="contained"
+        size="large"
+        onClick={handleSend}
+        disabled={submitting || trimmed.length === 0 || tooLong}
+        sx={{ flexShrink: 0 }}
+      >
+        {submitting ? 'Отправка…' : 'Отправить'}
+      </Button>
+    </Stack>
+  );
+}
+
+frontend/src/pages/CreateEventPage.tsx
+import { useState } from 'react';
+import { useNavigate, useParams } from 'react-router-dom';
+import { Alert, Container, Typography } from '@mui/material';
+import { fetchEventById, saveEvent } from '../entities/event/api/fetchEvents';
+import type { Event } from '../entities/event/model/types';
+import { useSession } from '../entities/user/model/session';
+import { CreateEventForm, type CreateEventFormValues } from '../features/create-event/ui/CreateEventForm';
+import { useAsync } from '../shared/lib/useAsync';
+import { ErrorState } from '../shared/ui/ErrorState';
+
+export function EditEventPage() {
+  const id = Number(useParams().id);
+  const { user } = useSession();
+  const { data: event, loading, error, reload } = useAsync(() => fetchEventById(id), [id]);
+
+  if (loading) return <Container sx={{ mt: 3 }}>Загрузка события…</Container>;
+  if (error) return <Container><ErrorState message={error} onRetry={reload} /></Container>;
+  if (!event || event.creatorId !== user?.id) {
+    return <Container><ErrorState message="Редактировать событие может только организатор" /></Container>;
+  }
+  return <CreateEventPage key={event.id} event={event} />;
+}
+
+export function CreateEventPage({ event }: { event?: Event }) {
+  const navigate = useNavigate();
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  async function handleSubmit(values: CreateEventFormValues) {
+    setSubmitError(null);
+    try {
+      const saved = await saveEvent(values, event?.id);
+      navigate(`/events/${saved.id}`);
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : 'Не удалось сохранить событие');
+    }
+  }
+
+  return (
+    <Container maxWidth="sm" sx={{ mt: 3 }}>
+      <Typography variant="h4" gutterBottom>
+        {event ? 'Редактирование события' : 'Создание своего события'}
+      </Typography>
+      {submitError && <Alert severity="error" sx={{ mb: 2 }}>{submitError}</Alert>}
+      <CreateEventForm onSubmit={handleSubmit} event={event} />
+    </Container>
+  );
+}
+
+frontend/src/pages/EventChatPage.tsx
+import { useEffect, useRef } from 'react';
+import { useParams } from 'react-router-dom';
+import {
+  Box,
+  Container,
+  Paper,
+  Stack,
+  Typography,
+  Grow,
+  Button,
+} from '@mui/material';
+
+import { fetchMessages, sendMessage } from '../entities/message/api/fetchMessages';
+import { useSession } from '../entities/user/model/session';
+import { useAsync } from '../shared/lib/useAsync';
+import { ErrorState } from '../shared/ui/ErrorState';
+import { EmptyState } from '../shared/ui/EmptyState';
+import { MessageInput } from '../features/send-message/ui/MessageInput';
+
+export function EventChatPage() {
+  const { id } = useParams<{ id: string }>();
+  const eventId = Number(id);
+  const { user } = useSession();
+  const { data, loading, error, reload, setData } = useAsync(() => fetchMessages(eventId), [eventId]);
+  const messages = data ?? [];
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight });
+  }, [messages.length]);
+
+  async function handleSend(text: string) {
+    const message = await sendMessage(eventId, text);
+    setData((current) => current && [...current, message]);
+  }
+
+  return (
+    <Container maxWidth="md" sx={{ mt: 3 }}>
+      <Typography variant="h4" gutterBottom>
+        Чат
+      </Typography>
+
+      {loading && (
+        <Typography color="text.secondary">Загрузка сообщений…</Typography>
+      )}
+      {error && <ErrorState onRetry={reload} message={`Не удалось загрузить чат: ${error}`} />}
+
+      {!loading && !error && (
+        <Paper sx={{ p: 2 }}>
+          <Button size="small" onClick={reload}>Обновить сообщения</Button>
+          <Stack
+            ref={scrollRef}
+            spacing={2}
+            sx={{ maxHeight: 500, overflowY: 'auto', pr: 1 }}
+          >
+            {messages.length === 0 ? (
+              <EmptyState
+                title="Сообщений пока нет"
+                description="Напишите первым!"
+              />
+            ) : (
+              messages.map((m) => {
+                const isMine = m.sender_id === user?.id;
+                return (
+                  <Grow in key={m.id} timeout={300}>
+                    <Stack
+                      sx={{ alignItems: isMine ? 'flex-end' : 'flex-start' }}
+                    >
+                      <Paper
+                        sx={{
+                          p: 2,
+                          borderRadius: 3,
+                          backgroundColor: isMine ? 'primary.dark' : 'grey.800',
+                          maxWidth: '75%',
+                        }}
+                      >
+                        <Typography variant="caption" color="text.secondary">
+                          {m.sender_name}
+                        </Typography>
+                        <Typography>{m.content}</Typography>
+                      </Paper>
+                    </Stack>
+                  </Grow>
+                );
+              })
+            )}
+          </Stack>
+
+          <Box sx={{ mt: 2 }}>
+            <MessageInput onSend={handleSend} />
+          </Box>
+        </Paper>
+      )}
+    </Container>
+  );
+}
+
+frontend/src/pages/EventPage.tsx
+import { useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Alert, Button, Card, CardActions, CardContent, Container, Divider, Stack, Typography } from '@mui/material';
+import { deleteEvent, fetchEventById, fetchParticipants, markAttendance } from '../entities/event/api/fetchEvents';
+import type { Participant } from '../entities/event/model/types';
+import { useSession } from '../entities/user/model/session';
+import { JoinEventButton } from '../features/join-event/ui/JoinEventButton';
+import { OpenChatButton } from '../features/open-event-chat/ui/OpenChatButton';
+import { api } from '../shared/api/client';
+import { isEventPast } from '../shared/lib/dateUtils';
+import { formatEventDate } from '../shared/lib/formatDate';
+import { useAsync } from '../shared/lib/useAsync';
+import { ErrorState } from '../shared/ui/ErrorState';
+import { EventDetailsSkeleton } from '../shared/ui/PageLoader';
+
+const attendanceLabels = {
+  UNKNOWN: 'Не отмечено',
+  PRESENT: 'Присутствовал',
+  ABSENT: 'Отсутствовал',
+};
+
+export function EventPage() {
+  const eventId = Number(useParams().id);
+  const navigate = useNavigate();
+  const { user } = useSession();
+  const [pending, setPending] = useState(false);
+  const [actionError, setActionError] = useState('');
+  const { data, loading, error, reload, setData } = useAsync(async () => {
+    const event = await fetchEventById(eventId);
+    const [participants, creator] = await Promise.all([
+      fetchParticipants(eventId),
+      api<{ name: string }>(`/users/${event.creatorId}`),
+    ]);
+    return { event, participants, creator };
+  }, [eventId]);
+
+  async function runAction(action: () => Promise<void>) {
+    setPending(true);
+    setActionError('');
+    try {
+      await action();
+    } catch (e) {
+      setActionError(e instanceof Error ? e.message : 'Не удалось сохранить изменения');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  function updateAttendance(participant: Participant, status: 'PRESENT' | 'ABSENT') {
+    void runAction(async () => {
+      const updated = await markAttendance(eventId, participant.user_id, status);
+      setData((current) => current && current.event.id === eventId ? {
+        ...current,
+        participants: current.participants.map((p) => p.user_id === updated.user_id ? updated : p),
+      } : current);
+    });
+  }
+
+  const event = data?.event;
+  const isCreator = user?.id === event?.creatorId;
+  const isJoined = user && event?.participantIds.includes(user.id);
+  const isPast = event && isEventPast(event.date);
+
+  return (
+    <Container maxWidth="md" sx={{ py: 4 }}>
+      {loading && <EventDetailsSkeleton />}
+      {error && <ErrorState message={error} onRetry={reload} />}
+      {!loading && data && event && (
+        <Card sx={{ borderRadius: 4 }}>
+          <CardContent>
+            <Stack spacing={2}>
+              <Typography variant="h3">{event.name}</Typography>
+              <Typography color="text.secondary">{formatEventDate(event.date)} · {event.location}</Typography>
+              <Typography>Организатор: {data.creator.name}</Typography>
+              <Divider />
+              <Typography>{event.description}</Typography>
+              <Divider />
+              <Typography variant="h5">Участники</Typography>
+              <Typography>{data.participants.length} / {event.maxParticipants}</Typography>
+              {data.participants.map((participant) => (
+                <Stack key={participant.user_id} spacing={1} direction={{ xs: 'column', sm: 'row' }} sx={{ alignItems: { sm: 'center' } }}>
+                  <Typography>{participant.user_name}{isPast && ` · ${attendanceLabels[participant.attendance_status]}`}</Typography>
+                  {isPast && (isCreator || user?.id === participant.user_id) && (
+                    <Stack direction="row" spacing={1}>
+                      <Button size="small" disabled={pending || participant.attendance_status === 'PRESENT'}
+                        onClick={() => updateAttendance(participant, 'PRESENT')}>Был</Button>
+                      <Button size="small" disabled={pending || participant.attendance_status === 'ABSENT'}
+                        onClick={() => updateAttendance(participant, 'ABSENT')}>Не был</Button>
+                    </Stack>
+                  )}
+                </Stack>
+              ))}
+              {actionError && <Alert severity="error">{actionError}</Alert>}
+            </Stack>
+          </CardContent>
+
+          <CardActions sx={{ flexWrap: 'wrap', px: 2, pb: 2 }}>
+            <JoinEventButton event={event} onChange={reload} />
+            {(isJoined || isCreator) && <OpenChatButton eventId={event.id} />}
+            {isCreator && (
+              <>
+                <Button component={Link} to={`/events/${event.id}/edit`} disabled={pending}>Редактировать</Button>
+                <Button color="error" disabled={pending} onClick={() => {
+                  if (window.confirm('Удалить событие вместе с чатом?')) {
+                    void runAction(async () => {
+                      await deleteEvent(event.id);
+                      navigate('/events');
+                    });
+                  }
+                }}>Удалить</Button>
+              </>
+            )}
+          </CardActions>
+        </Card>
+      )}
+    </Container>
+  );
+}
+
+frontend/src/pages/EventsPage.tsx
+import { useState } from 'react';
+import { Container, Typography, Grid, Stack, TextField } from '@mui/material';
+
+import { EventCardSmall } from '../entities/event/ui/EventCardSmall';
+import { fetchEvents } from '../entities/event/api/fetchEvents';
+import { useAsync } from '../shared/lib/useAsync';
+import { EventsGridSkeleton } from '../shared/ui/PageLoader';
+import { ErrorState } from '../shared/ui/ErrorState';
+import { EmptyState } from '../shared/ui/EmptyState';
+
+export function EventsPage() {
+  const [name, setName] = useState('');
+  const [date, setDate] = useState('');
+  const { data, loading, error, reload } = useAsync(fetchEvents, []);
+  const events = data?.filter((event) =>
+    event.name.toLocaleLowerCase().includes(name.trim().toLocaleLowerCase()) &&
+    (!date || new Date(event.date).toLocaleDateString('sv-SE') === date),
+  );
+
+  return (
+    <Container sx={{ mt: 3 }}>
+      <Typography variant="h4" gutterBottom>
+        Все события
+      </Typography>
+
+      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} sx={{ mb: 2 }}>
+        <TextField label="Название" value={name} onChange={(e) => setName(e.target.value)} />
+        <TextField label="Дата" type="date" value={date} onChange={(e) => setDate(e.target.value)}
+          slotProps={{ inputLabel: { shrink: true } }} />
+      </Stack>
+
+      {loading && <EventsGridSkeleton />}
+
+      {error && <ErrorState onRetry={reload} message={`Не удалось загрузить события: ${error}`} />}
+
+      {!loading && !error && events && events.length === 0 && (
+        <EmptyState
+          title="Пока нет событий"
+        />
+      )}
+
+      {!loading && !error && events && events.length > 0 && (
+        <Grid container spacing={2}>
+          {events.map((event) => (
+            <Grid key={event.id} size={{ xs: 12, sm: 6, md: 4 }}>
+              <EventCardSmall event={event} onChange={reload} />
+            </Grid>
+          ))}
+        </Grid>
+      )}
+    </Container>
+  );
+}
+
+frontend/src/pages/HomePage.tsx
+import { Container, Typography, Grid } from '@mui/material';
+
+import { EventCardSmall } from '../entities/event/ui/EventCardSmall';
+import { EventCardJoined } from '../entities/event/ui/EventCardJoined';
+import { fetchEvents } from '../entities/event/api/fetchEvents';
+import { useAsync } from '../shared/lib/useAsync';
+import { EventsGridSkeleton } from '../shared/ui/PageLoader';
+import { ErrorState } from '../shared/ui/ErrorState';
+
+import { useSession } from '../entities/user/model/session';
+import { selectUpcoming } from '../entities/event/model/selectors';
+import { EmptyState } from '../shared/ui/EmptyState';
+import type { Event } from '../entities/event/model/types';
+
+export function HomePage() {
+  const { user } = useSession();
+  const { data: events, loading, error, reload } = useAsync(fetchEvents, []);
+
+  const upcoming = selectUpcoming(events ?? []).sort((a, b) => Date.parse(a.date) - Date.parse(b.date));
+  const isMine = (event: Event) => Boolean(user && event.participantIds.includes(user.id));
+  const nearestEvents = upcoming.filter((event) => !isMine(event)).slice(0, 3);
+  const myEvents = upcoming.filter(isMine).slice(0, 3);
+
+  return (
+    <Container sx={{ mt: 3 }}>
+      <Typography variant="h4" gutterBottom>
+        Ближайшие события
+      </Typography>
+
+      {loading && <EventsGridSkeleton />}
+      {error && <ErrorState onRetry={reload} message={`Не удалось загрузить события: ${error}`} />}
+
+      {!loading && !error && (
+        <>
+          <Grid container spacing={2}>
+            {nearestEvents.map((event) => (
+              <Grid key={event.id} size={{ xs: 12, sm: 6, md: 4 }}>
+                <EventCardSmall event={event} onChange={reload} />
+              </Grid>
+            ))}
+          </Grid>
+
+          {nearestEvents.length === 0 && <EmptyState title="Нет ближайших событий" />}
+          {user && <>
+          <Typography variant="h4" sx={{ mt: 4, mb: 2 }}>
+            Мои события
+          </Typography>
+
+          <Grid container spacing={2}>
+            {myEvents.map((event) => (
+              <Grid key={event.id} size={{ xs: 12, sm: 6, md: 4 }}>
+                <EventCardJoined event={event} onChange={reload} />
+              </Grid>
+            ))}
+          </Grid>
+          {myEvents.length === 0 && <EmptyState title="У вас нет предстоящих событий" />}
+          </>}
+        </>
+      )}
+    </Container>
+  );
+}
+
+frontend/src/pages/LoginPage.tsx
+import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Alert, Button, Container, Stack, Typography } from '@mui/material';
+import {
+  LoginForm,
+  type LoginFormValues,
+} from '../features/auth/login-form/ui/LoginForm';
+
+import { useSession } from '../entities/user/model/session';
+
+export function LoginPage() {
+  const { login } = useSession();
+  const navigate = useNavigate();
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSubmit = async (values: LoginFormValues) => {
+    setError(null);
+    setSubmitting(true);
+    try {
+      await login(values.email, values.password);
+      navigate('/');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Не удалось войти');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Container maxWidth="sm" sx={{ mt: 3 }}>
+      <Typography variant="h4" gutterBottom>
+        Войдите в свой аккаунт
+      </Typography>
+
+      {error && (
+        <Alert severity="error" sx={{ mb: 2 }}>
+          {error}
+        </Alert>
+      )}
+
+      <LoginForm onSubmit={handleSubmit} submitting={submitting} />
+
+      <Stack direction="row" sx={{ justifyContent: 'center', mt: 2 }}>
+        <Typography variant="body2" color="text.secondary" sx={{ alignSelf: 'center' }}>
+          Нет аккаунта?
+        </Typography>
+        <Button
+          variant="text"
+          onClick={() => navigate('/registration')}
+          sx={{ textTransform: 'none' }}
+        >
+          Зарегистрироваться
+        </Button>
+      </Stack>
+    </Container>
+  );
+}
+
+frontend/src/pages/MyEventsPage.tsx
+import { Container, Typography, Grid } from '@mui/material';
+
+import { EventCardJoined } from '../entities/event/ui/EventCardJoined';
+import { EventCardOutdated } from '../entities/event/ui/EventCardOutdated';
+import { fetchEvents } from '../entities/event/api/fetchEvents';
+import {selectPast,selectUpcoming,selectUserEvents,} from "../entities/event/model/selectors";
+import { useSession } from '../entities/user/model/session';
+import { useAsync } from '../shared/lib/useAsync';
+import { EventsGridSkeleton } from '../shared/ui/PageLoader';
+import { ErrorState } from '../shared/ui/ErrorState';
+import { EmptyState } from '../shared/ui/EmptyState';
+
+export function MyEventsPage() {
+  const { user } = useSession();
+  const { data: events, loading, error, reload } = useAsync(fetchEvents, []);
+
+  const myEvents = events && user ? selectUserEvents(events, user.id) : [];
+  const upcoming = selectUpcoming(myEvents);
+  const past = selectPast(myEvents);
+
+  return (
+    <Container sx={{ mt: 3 }}>
+      <Typography variant="h4" gutterBottom>
+        Мои события
+      </Typography>
+
+      {loading && <EventsGridSkeleton />}
+      {error && <ErrorState onRetry={reload} message={`Не удалось загрузить события: ${error}`} />}
+
+      {!loading && !error && (
+        <>
+          {upcoming.length === 0 ? (
+            <EmptyState
+              title="Вы пока никуда не записаны("
+              description='Это можно исправить, просто нажмите "я приду" на интересующее событие!'
+            />
+          ) : (
+            <Grid container spacing={2}>
+              {upcoming.map((event) => (
+                <Grid key={event.id} size={{ xs: 12, sm: 6, md: 4 }}>
+                  <EventCardJoined event={event} onChange={reload} />
+                </Grid>
+              ))}
+            </Grid>
+          )}
+
+          <Typography variant="h4" sx={{ mt: 4, mb: 2 }}>
+            Архив
+          </Typography>
+
+          {past.length === 0 ? (
+            <EmptyState title="Архив пуст" />
+          ) : (
+            <Grid container spacing={2}>
+              {past.map((event) => (
+                <Grid key={event.id} size={{ xs: 12, sm: 6, md: 4 }}>
+                  <EventCardOutdated event={event} />
+                </Grid>
+              ))}
+            </Grid>
+          )}
+        </>
+      )}
+    </Container>
+  );
+}
+
+frontend/src/pages/RegistrationPage.tsx
+import { useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { Alert, Button, Container, Stack, Typography } from '@mui/material';
+import {
+  RegisterForm,
+  type RegisterFormValues,
+} from '../features/auth/register-form/ui/RegisterForm';
+
+import { api } from '../shared/api/client';
+
+export function RegistrationPage() {
+  const navigate = useNavigate();
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSubmit = async (values: RegisterFormValues) => {
+    setError(null);
+    setSubmitting(true);
+    try {
+      await api('/users/register', { method: 'POST', body: JSON.stringify(values) });
+      navigate('/login');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Не удалось зарегистрироваться');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Container maxWidth="sm" sx={{ mt: 3 }}>
+      <Typography variant="h4" gutterBottom>
+        Регистрация
+      </Typography>
+
+      {error && (
+        <Alert severity="error" sx={{ mb: 2 }}>
+          {error}
+        </Alert>
+      )}
+
+      <RegisterForm onSubmit={handleSubmit} submitting={submitting} />
+
+      <Stack direction="row" sx={{ justifyContent: 'center', mt: 2 }}>
+        <Typography variant="body2" color="text.secondary" sx={{ alignSelf: 'center' }}>
+          Уже есть аккаунт?
+        </Typography>
+        <Button
+          variant="text"
+          onClick={() => navigate('/login')}
+          sx={{ textTransform: 'none' }}
+        >
+          Войти
+        </Button>
+      </Stack>
+    </Container>
+  );
+}
+
+frontend/src/shared/api/client.ts
+export interface TokenPair {
+  access_token: string;
+  refresh_token: string;
+}
+
+const sessionKey = 'common-meetings-session';
+function loadTokens(): TokenPair | null {
+  try {
+    return JSON.parse(localStorage.getItem(sessionKey) ?? 'null');
+  } catch {
+    return null;
+  }
+}
+
+let tokens = loadTokens();
+let refreshRequest: Promise<void> | null = null;
+
+export const getTokens = () => tokens;
+
+export function setTokens(value: TokenPair | null) {
+  tokens = value;
+  if (value) localStorage.setItem(sessionKey, JSON.stringify(value));
+  else localStorage.removeItem(sessionKey);
+  window.dispatchEvent(new Event('sessionchange'));
+}
+
+async function request(path: string, options: RequestInit, token?: string) {
+  const headers = new Headers(options.headers);
+  if (options.body) headers.set('Content-Type', 'application/json');
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  return fetch(`/api${path}`, { ...options, headers });
+}
+
+export async function logoutSession() {
+  await refreshRequest?.catch(() => undefined);
+  const session = tokens;
+  if (session) {
+    await api<void>('/auth/logout', {
+      method: 'POST', body: JSON.stringify({ refresh_token: session.refresh_token }),
+    });
+  }
+  setTokens(null);
+}
+
+export async function api<T>(path: string, options: RequestInit = {}, authorized = false): Promise<T> {
+  const session = authorized ? tokens : null;
+  let response = await request(path, options, session?.access_token);
+
+  if (response.status === 401 && session && tokens) {
+    if (session === tokens) {
+      refreshRequest ??= api<TokenPair>('/auth/refresh', {
+        method: 'POST',
+        body: JSON.stringify({ refresh_token: session.refresh_token }),
+      }).then((updated) => {
+        if (tokens === session) setTokens(updated);
+      }).catch((error: unknown) => {
+        if (tokens === session) setTokens(null);
+        throw error;
+      }).finally(() => { refreshRequest = null; });
+      await refreshRequest;
+    }
+    if (tokens) response = await request(path, options, tokens.access_token);
+  }
+
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    const detail = body?.detail;
+    if (typeof detail === 'string') throw new Error(detail);
+    if (Array.isArray(detail)) {
+      throw new Error(detail.map((item) => `${item.loc.at(-1)}: ${item.msg}`).join(', '));
+    }
+    throw new Error(`Ошибка запроса (${response.status})`);
+  }
+
+  return response.status === 204 ? undefined as T : response.json();
+}
+
+frontend/src/shared/lib/useAsync.ts
+import { useEffect, useState } from 'react';
+
+export interface AsyncState<T> {
+  data: T | null;
+  loading: boolean;
+  error: string | null;
+}
+
+export function useAsync<T>(
+  fn: () => Promise<T>,
+  deps: unknown[] = [],
+) {
+  const [state, setState] = useState<AsyncState<T>>({
+    data: null,
+    loading: true,
+    error: null,
+  });
+
+  const [revision, setRevision] = useState(0);
+  const reload = () => setRevision((value) => value + 1);
+
+  useEffect(() => {
+    let cancelled = false;
+    setState({ data: null, loading: true, error: null });
+
+    fn()
+      .then((data) => {
+        if (!cancelled) setState({ data, loading: false, error: null });
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) {
+          setState({
+            data: null,
+            loading: false,
+            error: e instanceof Error ? e.message : String(e),
+          });
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [...deps, revision]);
+
+  function setData(update: (previous: T | null) => T | null) {
+    setState((current) => ({
+      ...current,
+      data: update(current.data),
+    }));
+  }
+
+  return { ...state, reload, setData };
+}
+
+frontend/src/shared/ui/Header.tsx
+import { useState } from 'react';
+import { useSession } from '../../entities/user/model/session';
+import { Alert, AppBar, Toolbar, Typography, Box, Button } from '@mui/material';
+import { Link as RouterLink } from 'react-router-dom';
+
+export function Header() {
+  const { user, loading, logout } = useSession();
+  const [logoutError, setLogoutError] = useState('');
+  const [pending, setPending] = useState(false);
+
+  async function handleLogout() {
+    setPending(true);
+    setLogoutError('');
+    try {
+      await logout();
+    } catch (error) {
+      setLogoutError(error instanceof Error ? error.message : 'Не удалось выйти');
+    } finally {
+      setPending(false);
+    }
+  }
+  return (
+    <AppBar position="static" sx={{ backgroundColor: '#1E293B' }}>
+      <Toolbar sx={{ flexWrap: "wrap" }}>
+        <Typography
+          variant="h6"
+          component={RouterLink}
+          to="/"
+          sx={{
+            flexGrow: 1,
+            color: '#FFFFFF',
+            textDecoration: 'none',
+            fontWeight: 600,
+          }}
+        >
+          Поход на события вместе
+        </Typography>
+
+        <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 1 }}>
+          <Button
+            component={RouterLink}
+            to="/events"
+            sx={{ color: '#FFFFFF', textTransform: 'none' }}
+          >
+            Все события
+          </Button>
+
+          {user && <>
+          <Button
+            component={RouterLink}
+            to="/events/joined"
+            sx={{ color: '#FFFFFF', textTransform: 'none' }}
+          >
+            Мои события
+          </Button>
+
+          <Button
+            component={RouterLink}
+            variant="contained"
+            to="/events/create"
+            sx={{
+              backgroundColor: '#3B82F6',
+              color: '#FFFFFF',
+              borderRadius: 2,
+              textTransform: 'none',
+              '&:hover': { backgroundColor: '#2563EB' },
+            }}
+          >
+            + Создать событие
+          </Button>
+          <Typography variant="body2">{user.name}</Typography>
+          <Button color="inherit" disabled={pending} onClick={handleLogout}>Выйти</Button>
+          </>}
+          {!loading && !user && <Button component={RouterLink} to="/login">Войти</Button>}
+        </Box>
+      </Toolbar>
+      {logoutError && <Alert severity="error" onClose={() => setLogoutError("")}>{logoutError}</Alert>}
+    </AppBar>
+  );
+}
+
+frontend/vite.config.ts
+import react from '@vitejs/plugin-react';
+import { defineConfig } from 'vite';
+
+const proxy = {
+  '/api': 'http://127.0.0.1:8000',
+};
+
+export default defineConfig({
+  plugins: [react()],
+  server: { proxy },
+  preview: { proxy },
+});

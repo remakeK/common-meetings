@@ -9,12 +9,15 @@ export interface AsyncState<T> {
 export function useAsync<T>(
   fn: () => Promise<T>,
   deps: unknown[] = [],
-): AsyncState<T> {
+) {
   const [state, setState] = useState<AsyncState<T>>({
     data: null,
     loading: true,
     error: null,
   });
+
+  const [revision, setRevision] = useState(0);
+  const reload = () => setRevision((value) => value + 1);
 
   useEffect(() => {
     let cancelled = false;
@@ -37,7 +40,14 @@ export function useAsync<T>(
     return () => {
       cancelled = true;
     };
-  }, deps);
+  }, [...deps, revision]);
 
-  return state;
+  function setData(update: (previous: T | null) => T | null) {
+    setState((current) => ({
+      ...current,
+      data: update(current.data),
+    }));
+  }
+
+  return { ...state, reload, setData };
 }

@@ -3,4 +3,4 @@ import app.models
 
 if __name__ == "__main__":
     Base.metadata.create_all(bind=engine)
-    print("Tables recreated")
+    print("Database tables are ready")

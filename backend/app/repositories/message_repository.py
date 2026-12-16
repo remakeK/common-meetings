@@ -1,5 +1,5 @@
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from app.models.message import Message
 
 class MessageRepository:
@@ -13,8 +13,9 @@ class MessageRepository:
         return list(
             self.db.scalars(
                 select(Message)
+                .options(joinedload(Message.sender))
                 .where(Message.chat_id == chat_id)
-                .order_by(Message.created_at)
+                .order_by(Message.created_at, Message.id)
             ).all()
         )
 
