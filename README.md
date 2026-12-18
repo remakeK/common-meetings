@@ -26,6 +26,12 @@ docker compose ps
 cmd /c "docker compose exec -T -e PGCLIENTENCODING=UTF8 db psql -U postgres -d common-meetings -v ON_ERROR_STOP=1 < seed.sql"
 ```
 
+В Bash:
+
+```bash
+docker compose exec -T -e PGCLIENTENCODING=UTF8 db psql -U postgres -d common-meetings -v ON_ERROR_STOP=1 < seed.sql
+```
+
 Для локальной PostgreSQL можно запустить `psql -h localhost -U postgres -d common-meetings -v ON_ERROR_STOP=1 -f seed.sql`.
 
 Для входа используйте `demo.anna@example.com`, `demo.ilya@example.com`, `demo.maria@example.com` или один из аккаунтов от `demo.user01@example.com` до `demo.user24@example.com`. Общий пароль демоаккаунтов — `DemoMeetings2026!`.
